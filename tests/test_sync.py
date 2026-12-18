@@ -264,9 +264,10 @@ def test_media_round_trip(server, tmp_path):
     oc.close(); col.close()
 
 def test_media_batching(server, tmp_path):
-    "30 files exercise the 25-per-zip batch loops in both directions"
+    "30 small files plus one >2.5 MiB file exercise 25-per-zip and byte-capped batch loops in both directions"
     ep = server
     a = Collection.open(tmp_path/'a'/'collection.anki2')
+    a.add_media(bytes(3*1024*1024), 'big.bin')
     for i in range(30): a.add_media(f'file {i}'.encode(), f'f{i:02}.txt')
     _up(a, ep)
     a.sync_media()
@@ -274,7 +275,7 @@ def test_media_batching(server, tmp_path):
     b.sync(user='tester', passw='s3kret', endpoint=ep)
     b.sync_media()
     with b.media() as m:
-        assert m.count() == 30 and m.meta()[1] == 30
+        assert m.count() == 31 and m.meta()[1] == 31
         assert (m.folder/'f07.txt').read_bytes() == b'file 7'
         assert m.pending(25) == []
     a.close(); b.close()

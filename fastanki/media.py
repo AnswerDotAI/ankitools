@@ -264,9 +264,13 @@ def _fetch_changes(self:Media, srv):
         dl,rm,cl = self._required_changes(batch)
         self._trash_files(rm)
         added = []
-        for chunk in chunked(dl, MAX_ZIP_FILES):
-            zdata = srv('downloadFiles', dict(files=chunk), prefix='msync')
-            for fname,data in _unzip_down(zdata): added += self._add_from_server(fname, data)
+        while dl:
+            got = _unzip_down(srv('downloadFiles', dict(files=dl[:MAX_ZIP_FILES]), prefix='msync'))
+            for fname,data in got: added += self._add_from_server(fname, data)
+            seen = {f for f,_ in got}
+            nxt = [f for f in dl if f not in seen]
+            if len(nxt)==len(dl): break
+            dl = nxt
         self.con.execute('BEGIN IMMEDIATE')
         try:
             for f in cl: self.con.execute('update media set dirty=0 where fname=?', (f,))
