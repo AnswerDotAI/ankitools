@@ -4,7 +4,6 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastanki"
-dynamic = ["version"]
 description = "Python tools for Anki"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,6 +12,7 @@ authors = [{name = "Jeremy Howard", email = "github@jhoward.fastmail.fm"}]
 keywords = ['nbdev', 'jupyter', 'notebook', 'python']
 classifiers = ["Natural Language :: English", "Intended Audience :: Developers", "Development Status :: 3 - Alpha", "Programming Language :: Python :: 3", "Programming Language :: Python :: 3 :: Only"]
 dependencies = ['fastcore', 'httpx', 'zstandard', 'protobuf>=6.31', 'apsw']
+version = "0.0.7"
 
 [project.optional-dependencies]
 dev = ['anki', 'pytest', 'pytest-timeout', 'fastcore>=2.1.18', 'apswutils']
@@ -27,9 +27,6 @@ fastanki = "fastanki.skill"
 
 [project.entry-points.fastship]
 fastanki = "fastanki._modidx:d"
-[tool.setuptools.dynamic]
-version = {attr = "fastanki.__version__"}
-
 [tool.setuptools.packages.find]
 include = ["fastanki*"]
 
