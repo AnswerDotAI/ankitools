@@ -20,6 +20,16 @@ def server():
         except subprocess.TimeoutExpired: proc.kill(); proc.wait()
         shutil.rmtree(base, ignore_errors=True)
 
+def _second_client(tmp_path, ep):
+    (tmp_path/'second').mkdir()
+    oc = AnkiCollection(str(tmp_path/'second'/'collection.anki2'))
+    auth = oc.sync_login('tester', 's3kret', endpoint=ep)
+    st = oc.sync_collection(auth, sync_media=False)
+    oc.close_for_full_sync()
+    oc.full_upload_or_download(auth=auth, server_usn=st.server_media_usn, upload=False)
+    oc.reopen(after_full_sync=True)
+    return oc,auth
+
 def test_round_trip(server, tmp_path):
     ep = server
     col = Collection.open(tmp_path/'ours'/'collection.anki2')
@@ -41,13 +51,7 @@ def test_round_trip(server, tmp_path):
     empty.close()
 
     # anki as second client: full download, then verify our upload arrived intact
-    (tmp_path/'second').mkdir()
-    oc = AnkiCollection(str(tmp_path/'second'/'collection.anki2'))
-    auth = oc.sync_login('tester', 's3kret', endpoint=ep)
-    st = oc.sync_collection(auth, sync_media=False)
-    oc.close_for_full_sync()
-    oc.full_upload_or_download(auth=auth, server_usn=st.server_media_usn, upload=False)
-    oc.reopen(after_full_sync=True)
+    oc,auth = _second_client(tmp_path, ep)
     assert sorted(oc.find_notes('')) == sorted([n1.id, ncz.id])
     assert oc.find_notes('tag:wire') == [n1.id]
     assert oc.find_notes('deck:Sync::Deep') == [n1.id]
@@ -192,13 +196,15 @@ def test_concurrent_writers(tmp_path):
     assert len(cids) == 80 and len(set(cids)) == 80
 
 def test_grave_chunking(server, tmp_path):
-    "Deleting more than CHUNK_SIZE notes syncs correctly via chunked graves"
-    ep = server
+    "Delta-sync more than CHUNK_SIZE notes and cards in both directions, then their graves."
     a = Collection.open(tmp_path/'a'/'collection.anki2')
-    nids = [a.add(Front=f'q{i}', Back='x').id for i in range(300)]
-    a.sync(user='tester', passw='s3kret', endpoint=ep, upload=True)
+    nids = [a.add(Front='q0', Back='x').id]
+    _up(a, server)
     b = Collection.open(tmp_path/'b'/'collection.anki2')
-    b.sync(user='tester', passw='s3kret', endpoint=ep)
+    b.sync(user='tester', passw='s3kret', endpoint=server)
+    nids.extend(a.add(Front=f'q{i}', Back='x').id for i in range(1,300))
+    a.sync()
+    b.sync()
     assert b.q1('select count(*) from notes') == 300
     a.remove_notes(nids); a.sync()          # 300 note + 300 card graves -> 3 chunks of 250
     b.sync()
@@ -222,13 +228,7 @@ def test_media_round_trip(server, tmp_path):
     col.sync_media()                                                  # caught up: a no-op
 
     # anki as second client: pull collection and media, verify bytes and reference integrity
-    (tmp_path/'second').mkdir()
-    oc = AnkiCollection(str(tmp_path/'second'/'collection.anki2'))
-    auth = oc.sync_login('tester', 's3kret', endpoint=ep)
-    st = oc.sync_collection(auth, sync_media=False)
-    oc.close_for_full_sync()
-    oc.full_upload_or_download(auth=auth, server_usn=st.server_media_usn, upload=False)
-    oc.reopen(after_full_sync=True)
+    oc,auth = _second_client(tmp_path, ep)
     oc.sync_media(auth); _wait_media(oc)
     med = Path(oc.media.dir())
     assert (med/'pic.png').read_bytes() == b'PNG our image'

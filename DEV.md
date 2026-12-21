@@ -56,7 +56,7 @@ Hard-won facts worth keeping. When a protocol question comes up the answer is in
 - Media sync wire quirks (`sync/media/protocol.rs`): JSON replies are wrapped in a legacy `{"data": ..., "err": ""}` envelope, and `serde_tuple` structs travel as JSON *arrays*: a change row is `[fname, usn, sha1]`, an upload reply `[processed, current_usn]`. The upload zip's `_meta` is a list of `[name, zipname|null]` pairs (null = deletion), but a download zip's is a `{zipname: name}` dict.
 - Media db mtimes mix units: the folder mtime cache (`dirMod`) is milliseconds, per-file mtimes are seconds. Deletions are detected only by the folder scan, and the scan is skipped entirely when the folder mtime is unchanged - so tests that fake db state must not touch the folder, or the scan will "repair" the fake.
 - After a media upload, adopt the server's usn only if `lastUsn + files_sent == current_usn`; anything else means another client uploaded concurrently and the next fetch must see their rows (`syncer.rs`).
-- Anki's add-media-uniquely lowercases: a fresh uppercase filename is stored lowercased, but the same-name-same-content check runs against the original case first, so on a case-insensitive filesystem re-adding `Foo.jpg` returns `Foo.jpg` while Linux returns `foo.jpg`. Don't pin the mixed-case result in a test.
+- Anki 26.11 returns `foo.jpg` for both calls when adding `Foo.jpg` twice with identical bytes. Compare against the installed wheel. Older clients could return the second name in its original case on case-insensitive filesystems.
 - A failed `mediaSanity` count check (deleted entries excluded) clears the whole media db so the next sync re-lists against the server; media has no full-sync path, so this is its only recovery mechanism.
 
 ## Not implemented
