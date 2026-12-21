@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.8
+
+### Bug Fixes
+
+- Preserve cards in other decks when removing a deck ([#19](https://github.com/AnswerDotAI/fastanki/pull/19)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.7
 
 ### New Features
