@@ -238,29 +238,36 @@ def update_note(self:Collection, note, tags=None, add_tags=None, **fields):
 
 # %% #adeb8a6e
 @patch
+def _remove_cards(self:Collection, field, value):
+    cards = self.q(f'delete from cards where {field}=? returning id,nid', value)
+    for cid,_ in cards: self.con.execute('insert or ignore into graves values (?,0,-1)', (cid,))
+    return {nid for _,nid in cards}
+
+@patch
+def _remove_note(self:Collection, nid):
+    self.con.execute('insert or ignore into graves values (?,1,-1)', (nid,))
+    self.con.execute('delete from notes where id=?', (nid,))
+
+@patch
 def remove_notes(self:Collection, nids):
     "Remove notes (and their cards) by id, recording graves for sync"
     nids = [n.id if isinstance(n,Note) else n for n in listify(nids)]
     with self._tx():
         for nid in nids:
-            for (cid,) in self.q('select id from cards where nid=?', nid):
-                self.con.execute('insert or ignore into graves values (?,0,-1)', (cid,))
-            self.con.execute('insert or ignore into graves values (?,1,-1)', (nid,))
-            self.con.execute('delete from cards where nid=?', (nid,))
-            self.con.execute('delete from notes where id=?', (nid,))
+            self._remove_cards('nid', nid)
+            self._remove_note(nid)
         self._dirty()
     return len(nids)
 
 @patch
 def remove_deck(self:Collection, name):
-    "Remove deck `name` and its subdecks, with their cards and notes"
-    dids = [d for (d,) in self.q(_deck_ids, *_deck_args(name))]
-    if not dids: return 0
-    ph = ','.join('?'*len(dids))
-    nids = [r[0] for r in self.q(f'select distinct nid from cards where did in ({ph})', *dids)]
+    "Remove a deck and its subdecks, keeping notes with cards in other decks"
     with self._tx():
-        self.remove_notes(nids)
-        for did in dids:
+        dids = self.q(_deck_ids, *_deck_args(name))
+        if not dids: return 0
+        for (did,) in dids:
+            for nid in self._remove_cards('did', did):
+                if not self.q1('select 1 from cards where nid=?', nid): self._remove_note(nid)
             self.con.execute('insert or ignore into graves values (?,2,-1)', (did,))
             self.con.execute('delete from decks where id=?', (did,))
         self._dirty()
