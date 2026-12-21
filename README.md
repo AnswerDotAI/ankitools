@@ -25,7 +25,7 @@ import os, tempfile
 
 ## Functional API
 
-[`add_card`](https://AnswerDotAI.github.io/fastanki/core.html#add_card) lets you create a new card with a single function call. Just pass your field values as keyword arguments. By default it uses the Basic note type and Default deck, but you can specify any model, deck, or tags you like.
+Pass a dictionary of field values to [`add_card`](https://AnswerDotAI.github.io/fastanki/core.html#add_card). The defaults are the Basic notetype and the Default deck. You can also specify `model`, `deck` and `tags`.
 
 ```python
 notezh = add_card(fields={'Front':'你好','Back':'hello'})
@@ -37,8 +37,9 @@ notezh = add_card(fields={'Front':'你好','Back':'hello'})
 - `tag='vocab'` matches a tag
 - `added_days=7` matches cards added in the last week
 - `is_due=True` matches cards due for review
-- Any other keyword is a field name, matched as a case-insensitive substring: `Front='hello'`
-- `where="n.id=?", args=(nid,)` drops through to SQL over `notes n` joined with `cards c`
+- `fields={'Front':'hello'}` matches a case-insensitive substring of the Front field
+
+With an open [`Collection`](https://AnswerDotAI.github.io/fastanki/collection.html#collection), pass fields directly to `col.find_cards(Front='hello')`. The method also accepts SQL conditions over `notes n` joined with `cards c`, e.g. `col.find_cards(where='n.id=?', args=(nid,))`.
 
 ```python
 cards = find_cards(deck='Default')
@@ -63,7 +64,7 @@ find_card_ids(deck='Default')
 [1784759309631]
 ```
 
-[`find_notes`](https://AnswerDotAI.github.io/fastanki/core.html#find_notes) takes the same criteria and returns one [`Note`](https://AnswerDotAI.github.io/fastanki/collection.html#note) per matching note, where [`find_cards`](https://AnswerDotAI.github.io/fastanki/core.html#find_cards) may return several cards for a note (a Cloze note generates one card per cloze number, for instance).
+[`find_notes`](https://AnswerDotAI.github.io/fastanki/core.html#find_notes) accepts the same filters except `is_due`. A Cloze note such as `{{c1::Paris}} is the capital of {{c2::France}}` generates two cards, one per distinct cloze number. [`find_cards`](https://AnswerDotAI.github.io/fastanki/core.html#find_cards) can return both cards, but [`find_notes`](https://AnswerDotAI.github.io/fastanki/core.html#find_notes) returns the note only once.
 
 ```python
 notes = find_notes(fields={'Back':'hello'})

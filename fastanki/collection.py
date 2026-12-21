@@ -102,17 +102,23 @@ def notetypes(self:Collection): return [r[0] for r in self.q('select name from n
 # %% #0c89d262
 def _dname(name): return name.replace('::','\x1f')
 
+_deck_ids = 'select id from decks where name=? or substr(name,1,?)=? collate unicase'
+
+def _deck_args(deck):
+    name = _dname(deck)
+    return name, len(name)+1, name+'\x1f'
+
 @patch
 def deck_id(self:Collection, name, create=False):
     "Id of deck `name` (`::`-separated), optionally creating it (and any missing parents)"
-    did = self.q1('select id from decks where name=?', _dname(name))
+    key = _dname(name)
+    did = self.q1('select id from decks where name=?', key)
     if did or not create: return did
-    parts = name.split('::')
     with self._tx():
-        for i in range(1, len(parts)):
-            self.deck_id('::'.join(parts[:i]), create=True)
+        parent,sep,_ = name.rpartition('::')
+        if sep: self.deck_id(parent, create=True)
         did = ts_id(self.con, 'decks')
-        self.con.execute('insert into decks values (?,?,?,-1,?,?)', (did, _dname(name), now_ms()//1000, deck_common(), deck_kind()))
+        self.con.execute('insert into decks values (?,?,?,-1,?,?)', (did, key, now_ms()//1000, deck_common(), deck_kind()))
         self._dirty()
     return did
 
@@ -124,40 +130,20 @@ _field_empty_re = re.compile(r'(?si)^(?:\s|</?(?:br|div) ?/?>)*$')
 def field_is_empty(s): return bool(_field_empty_re.match(s))
 
 _tmpl_re = re.compile(r'\{\{(.+?)\}\}', re.S)
-def _parse_tmpl(qfmt):
-    "Parse a template into nested nodes: ('text',) ('rep',key) ('cond',key,kids) ('negc',key,kids)"
-    toks,pos = [],0
-    for m in _tmpl_re.finditer(qfmt):
-        if m.start()>pos: toks.append(('text',))
-        c = m.group(1).strip()
-        if   c.startswith('#'): toks.append(('open', c[1:].strip()))
-        elif c.startswith('^'): toks.append(('neg',  c[1:].strip()))
-        elif c.startswith('/'): toks.append(('close',))
-        elif c.startswith('!'): toks.append(('text',))
-        else: toks.append(('rep', c.rsplit(':',1)[-1].strip('{} ')))
-        pos = m.end()
-    if pos<len(qfmt): toks.append(('text',))
-    def build(i):
-        nodes=[]
-        while i<len(toks):
-            t=toks[i]
-            if t[0]=='close': return nodes,i+1
-            if t[0] in ('open','neg'): kids,i=build(i+1); nodes.append(('cond' if t[0]=='open' else 'negc', t[1], kids))
-            else: nodes.append(t); i+=1
-        return nodes,i
-    return build(0)[0]
-
-def _tmpl_empty(nodes, nonempty):
-    "Anki's rule: a template is empty unless some non-empty field's content reaches the output"
-    for n in nodes:
-        if n[0]=='rep' and n[1] in nonempty: return False
-        if n[0]=='cond' and n[1] in nonempty and not _tmpl_empty(n[2], nonempty): return False
-        if n[0]=='negc' and n[1] not in nonempty and not _tmpl_empty(n[2], nonempty): return False
-    return True
 
 def renders_with_fields(qfmt, nonempty):
     "Would front template `qfmt` render non-empty given the set of `nonempty` field names?"
-    return not _tmpl_empty(_parse_tmpl(qfmt), nonempty)
+    active = [True]
+    for m in _tmpl_re.finditer(qfmt):
+        c = m.group(1).strip()
+        if c.startswith(('#', '^')):
+            present = c[1:].strip() in nonempty
+            active.append(active[-1] and (present if c[0]=='#' else not present))
+        elif c.startswith('/'):
+            if len(active)==1: break
+            active.pop()
+        elif active[-1] and not c.startswith('!') and c.rsplit(':',1)[-1].strip('{} ') in nonempty: return True
+    return False
 
 # %% #1c4f6cf9
 class Note:
@@ -194,6 +180,17 @@ def _next_pos(self:Collection):
     self.con.execute("insert or replace into config values ('nextPos',-1,?,?)", (now_ms()//1000, json.dumps(pos+1).encode()))
     return pos
 
+def _note_data(nt, vals, tags):
+    tagstr = f" {' '.join(listify(tags))} " if tags else ''
+    return tagstr, '\x1f'.join(vals), strip_html_media(vals[nt.sortf]), field_csum(vals[0])
+
+@patch
+def _add_cards(self:Collection, nid, did, ords):
+    cid,now = ts_id(self.con,'cards'), now_ms()//1000
+    for i,o in enumerate(ords):
+        self.con.execute("insert into cards values (?,?,?,?,?,-1,0,0,?,0,0,0,0,0,0,0,0,'{}')",
+            (cid+i, nid, did, o, now, self._next_pos()))
+
 @patch
 def add(self:Collection, model='Basic', deck='Default', tags=None, **fields):
     "Add a note (and its cards), returning the `Note`"
@@ -206,14 +203,9 @@ def add(self:Collection, model='Basic', deck='Default', tags=None, **fields):
     with self._tx():
         did = self.deck_id(deck, create=True)
         nid,now = ts_id(self.con,'notes'), now_ms()//1000
-        tags = [tags] if isinstance(tags,str) else (tags or [])
-        tagstr = f" {' '.join(tags)} " if tags else ''
         self.con.execute("insert into notes values (?,?,?,?,-1,?,?,?,?,0,'')",
-            (nid, guid64(), nt.id, now, tagstr, '\x1f'.join(vals), strip_html_media(vals[nt.sortf]), field_csum(vals[0])))
-        cid = ts_id(self.con,'cards')
-        for i,o in enumerate(ords):
-            self.con.execute("insert into cards values (?,?,?,?,?,-1,0,0,?,0,0,0,0,0,0,0,0,'{}')",
-                (cid+i, nid, did, o, now, self._next_pos()))
+            (nid, guid64(), nt.id, now, *_note_data(nt, vals, tags)))
+        self._add_cards(nid, did, ords)
         self._dirty()
     return self.get_note(nid)
 
@@ -232,19 +224,15 @@ def update_note(self:Collection, note, tags=None, add_tags=None, **fields):
     "Update fields and/or tags of `note` (a `Note` or note id), returning the updated `Note`"
     if not isinstance(note,Note): note = self.get_note(note)
     for k,v in fields.items(): note[k] = v
-    if tags is not None: note.tags = [tags] if isinstance(tags,str) else tags
-    if add_tags: note.tags += [t for t in ([add_tags] if isinstance(add_tags,str) else add_tags) if t not in note.tags]
+    if tags is not None: note.tags = listify(tags)
+    if add_tags: note.tags += [t for t in listify(add_tags) if t not in note.tags]
     vals = [note.fields[f] for f in note.nt.flds]
-    tagstr = f" {' '.join(note.tags)} " if note.tags else ''
     with self._tx():
         self.con.execute('update notes set mod=?, usn=-1, tags=?, flds=?, sfld=?, csum=? where id=?',
-            (now_ms()//1000, tagstr, '\x1f'.join(vals), strip_html_media(vals[note.nt.sortf]), field_csum(vals[0]), note.id))
-        have = {r[0] for r in self.q('select ord from cards where nid=?', note.id)}
-        did = self.q1('select did from cards where nid=?', note.id)
-        cid,now = ts_id(self.con,'cards'), now_ms()//1000
-        for i,o in enumerate(o for o in note_cards(note.nt, vals, note.tags) if o not in have):
-            self.con.execute("insert into cards values (?,?,?,?,?,-1,0,0,?,0,0,0,0,0,0,0,0,'{}')",
-                (cid+i, note.id, did, o, now, self._next_pos()))
+            (now_ms()//1000, *_note_data(note.nt, vals, note.tags), note.id))
+        cards = dict(self.q('select ord, did from cards where nid=?', note.id))
+        missing = [o for o in note_cards(note.nt, vals, note.tags) if o not in cards]
+        if missing: self._add_cards(note.id, first(cards.values()), missing)
         self._dirty()
     return self.get_note(note.id)
 
@@ -266,8 +254,7 @@ def remove_notes(self:Collection, nids):
 @patch
 def remove_deck(self:Collection, name):
     "Remove deck `name` and its subdecks, with their cards and notes"
-    pat = _dname(name)
-    dids = [r[0] for r in self.q("select id from decks where name=? or name like ?", pat, pat+'\x1f%')]
+    dids = [d for (d,) in self.q(_deck_ids, *_deck_args(name))]
     if not dids: return 0
     ph = ','.join('?'*len(dids))
     nids = [r[0] for r in self.q(f'select distinct nid from cards where did in ({ph})', *dids)]
@@ -283,10 +270,8 @@ def remove_deck(self:Collection, name):
 @patch
 def _find_sql(self:Collection, deck=None, tag=None, added_days=None, where=None, args=()):
     conds,ps = [],[]
-    if deck:
-        pat = _dname(deck)
-        conds.append('c.did in (select id from decks where name=? or name like ?)'); ps += [pat, pat+'\x1f%']
-    if tag: conds.append('n.tags like ?'); ps.append(f'% {tag} %')
+    if deck: conds.append(f'c.did in ({_deck_ids})'); ps.extend(_deck_args(deck))
+    if tag: conds.append('instr(lower(n.tags), lower(?))'); ps.append(f' {tag} ')
     if added_days is not None: conds.append('n.id >= ?'); ps.append((int(time.time())-added_days*86400)*1000)
     if where: conds.append(f'({where})'); ps += list(args)
     return ' and '.join(conds) or '1=1', ps
@@ -324,12 +309,16 @@ def today(self:Collection):
 @patch
 def find_cards(self:Collection, deck=None, tag=None, added_days=None, is_due=None, where=None, args=(), **fields):
     "Cards matching all given criteria (same keywords as `find_notes`, plus `is_due`)"
-    nids = None
-    if fields: nids = {x.id for x in self.find_notes(deck=deck, tag=tag, added_days=added_days, **fields)}
     cond,ps = self._find_sql(deck, tag, added_days, where, args)
-    if is_due: cond += f' and (c.queue=1 and c.due<=? or c.queue in (2,3) and c.due<=?)'; ps += [int(time.time())+1200, self.today()]
-    sql = f'select c.id, c.nid, c.did, c.ord, c.mod, c.usn, c.type, c.queue, c.due, c.ivl from cards c join notes n on c.nid=n.id where {cond} order by c.id'
-    return [Card(*r) for r in self.q(sql, *ps) if nids is None or r[1] in nids]
+    if is_due:
+        cond += ' and (c.queue=1 and c.due<=? or c.queue in (2,3) and c.due<=?)'
+        ps.extend((int(time.time())+1200, self.today()))
+    cols = 'c.id, c.nid, c.did, c.ord, c.mod, c.usn, c.type, c.queue, c.due, c.ivl'
+    if fields: cols += ', n.mid, n.flds'
+    rows = self.con.execute(f'select {cols} from cards c join notes n on c.nid=n.id where {cond} order by c.id', ps)
+    if not fields: return [Card(*r) for r in rows]
+    names = groupby(self.q('select ntid, name from fields order by ord'), 0, 1)
+    return [Card(*r) for *r,mid,flds in rows if _fld_match(names[mid], fields, flds)]
 
 @patch
 def find_card_ids(self:Collection, **kw): return [c.id for c in self.find_cards(**kw)]

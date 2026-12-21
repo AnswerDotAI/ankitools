@@ -243,35 +243,23 @@ def dconf_to_s11(con, dcid):
 
 # %% #b2573bfc
 GRAVE_CARD,GRAVE_NOTE,GRAVE_DECK = 0,1,2
+_grave_tables = ('cards', 'notes', 'decks')
 
 @patch
 def _pending_graves(self:Collection, new_usn):
-    "Pending graves as {cards,notes,decks}, rewriting their usn to `new_usn`"
-    g = dict(cards=[], notes=[], decks=[])
-    for oid,typ in self.q('select oid, type from graves where usn=-1'):
-        g[['cards','notes','decks'][typ]].append(oid)
+    "Send pending graves in table order, marking them with the server's usn."
+    for batch in chunked(self.q('select oid, type from graves where usn=-1 order by type'), CHUNK_SIZE):
+        chunk = {t:[] for t in _grave_tables}
+        for oid,typ in batch: chunk[_grave_tables[typ]].append(oid)
+        yield chunk
     self.con.execute('update graves set usn=? where usn=-1', (new_usn,))
-    return g
-
-def _chunk_graves(g):
-    "Yield grave sub-dicts of at most CHUNK_SIZE oids (cards, then notes, then decks), like Anki's take_chunk"
-    items = [(k,o) for k in ('cards','notes','decks') for o in g[k]]
-    for i in range(0, len(items), CHUNK_SIZE):
-        c = dict(cards=[], notes=[], decks=[])
-        for k,o in items[i:i+CHUNK_SIZE]: c[k].append(o)
-        yield c
 
 @patch
 def _apply_graves(self:Collection, g, new_usn):
-    for cid in g.get('cards') or []:
-        self.con.execute('delete from cards where id=?',(cid,))
-        self.con.execute('insert or replace into graves values (?,0,?)',(cid,new_usn))
-    for nid in g.get('notes') or []:
-        self.con.execute('delete from notes where id=?',(nid,))
-        self.con.execute('insert or replace into graves values (?,1,?)',(nid,new_usn))
-    for did in g.get('decks') or []:
-        self.con.execute('delete from decks where id=?',(did,))
-        self.con.execute('insert or replace into graves values (?,2,?)',(did,new_usn))
+    for typ,table in enumerate(_grave_tables):
+        for oid in g.get(table) or []:
+            self.con.execute(f'delete from {table} where id=?', (oid,))
+            self.con.execute('insert or replace into graves values (?,?,?)', (oid,typ,new_usn))
 
 @patch
 def _local_changes(self:Collection, new_usn, local_newer):
@@ -319,9 +307,10 @@ def _apply_changes(self:Collection, ch, new_usn):
 
 # %% #277ce92e
 CHUNK_SIZE = 250
-_NOTE_COLS = 'id, guid, mid, mod, usn, tags, flds, sfld, csum, flags, data'
-_CARD_COLS = 'id, nid, did, ord, mod, usn, type, queue, due, ivl, factor, reps, lapses, left, odue, odid, flags, data'
-_REVLOG_COLS = 'id, cid, usn, ease, ivl, lastIvl, factor, time, type'
+_wire_cols = dict(
+    revlog='id, cid, usn, ease, ivl, lastIvl, factor, time, type',
+    cards='id, nid, did, ord, mod, usn, type, queue, due, ivl, factor, reps, lapses, left, odue, odid, flags, data',
+    notes="id, guid, mid, mod, usn, tags, flds, '', '', flags, data")  # receiver recomputes sfld and csum
 
 @patch
 def _register_note_tags(self:Collection):
@@ -331,26 +320,21 @@ def _register_note_tags(self:Collection):
             self.con.execute('insert or ignore into tags values (?,-1,0,NULL)',(t,))
 
 @patch
-def _chunkable_ids(self:Collection):
-    return {t: [r[0] for r in self.q(f'select id from {t} where usn=-1')] for t in ('revlog','cards','notes')}
-
-@patch
-def _take_chunk(self:Collection, ids, new_usn):
-    "Build one wire chunk (positional row arrays) from pending `ids`, rewriting their usn"
-    chunk,n = {},0
-    for t,cols in [('revlog',_REVLOG_COLS),('cards',_CARD_COLS),('notes',_NOTE_COLS)]:
-        take,ids[t] = ids[t][:CHUNK_SIZE-n],ids[t][CHUNK_SIZE-n:]
-        n += len(take)
-        rows = []
-        for oid in take:
-            r = list(self.con.execute(f'select {cols} from {t} where id=?',(oid,)).fetchone())
-            r[cols.split(', ').index('usn')] = new_usn
-            if t=='notes': r[7],r[8] = '',''  # sfld/csum are recomputed by the receiver
-            rows.append(r)
-        if rows: chunk[t] = rows
-        self.con.executemany(f'update {t} set usn=? where id=?', [(new_usn,i) for i in take])
-    chunk['done'] = not any(ids.values())
-    return chunk
+def _chunks(self:Collection, new_usn):
+    "Mark pending rows sent and return their wire values in batches of at most CHUNK_SIZE."
+    pending = {t:self.q1(f'select count(*) from {t} where usn=-1') for t in _wire_cols}
+    while True:
+        chunk,room = {},CHUNK_SIZE
+        for t,cols in _wire_cols.items():
+            if not pending[t]: continue
+            sql = f'update {t} set usn=? where id in (select id from {t} where usn=-1 limit ?) returning {cols}'
+            rows = chunk[t] = self.q(sql, new_usn, room)
+            pending[t] -= len(rows)
+            room -= len(rows)
+            if not room: break
+        chunk['done'] = not any(pending.values())
+        yield chunk
+        if chunk['done']: return
 
 @patch
 def _apply_chunk(self:Collection, chunk):
@@ -405,7 +389,7 @@ def sync_collection(self:Collection, srv):
     try:
         self.con.execute('BEGIN IMMEDIATE')
         rg = srv.json('start', dict(minUsn=local['usn'], lnewer=local_newer))
-        for gchunk in _chunk_graves(self._pending_graves(server_usn)):
+        for gchunk in self._pending_graves(server_usn):
             srv.json('applyGraves', dict(chunk=gchunk))
         self._apply_graves(rg, server_usn)
         self._register_note_tags()
@@ -415,11 +399,7 @@ def sync_collection(self:Collection, srv):
             chunk = srv.json('chunk')
             self._apply_chunk(chunk)
             if chunk.get('done'): break
-        ids = self._chunkable_ids()
-        while True:
-            chunk = self._take_chunk(ids, server_usn)
-            srv.json('applyChunk', dict(chunk=chunk))
-            if chunk['done']: break
+        for chunk in self._chunks(server_usn): srv.json('applyChunk', dict(chunk=chunk))
         resp = srv.json('sanityCheck2', dict(client=self._sanity_counts()))
         if resp['status']!='ok': raise SanityCheckFailed(str(resp))
         new_mtime = srv.json('finish')

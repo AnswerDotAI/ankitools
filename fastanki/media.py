@@ -24,8 +24,7 @@ def _disallowed(c): return c in '[]<>:"/?*^\\|' or c<='\x1f' or c=='\x7f' or uni
 
 def _trunc_bytes(s, n):
     "Truncate `s` to at most `n` utf-8 bytes, on a character boundary"
-    while len(s.encode())>n: s = s[:-1]
-    return s
+    return s.encode()[:n].decode(errors='ignore')
 
 def _stem_ext(fname, max_bytes):
     "Split into (stem, ext), each truncated so the joined name fits `max_bytes` (ext capped at 10 bytes)"
@@ -57,12 +56,14 @@ def add_media_file(folder, data, fname):
     "Write `data` into `folder` under (normalized) `fname` without clobbering different content; returns the name used"
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    fname = norm_fname(fname)
-    csum = _sha1(data)
+    return _write_unique(folder, norm_fname(fname), data)
+
+def _write_unique(folder, fname, data, csum=None):
+    if fname.lower()!=fname: fname = norm_fname(fname.lower())
     p = folder/fname
-    if p.exists() and _sha1(p.read_bytes())==csum: return fname
-    if fname.lower()!=fname: return add_media_file(folder, data, fname.lower())
-    if p.exists(): fname = _hash_name(fname, csum)
+    if p.exists():
+        if p.read_bytes()==data: return fname
+        fname = _hash_name(fname, csum or _sha1(data))
     (folder/fname).write_bytes(data)
     return fname
 
@@ -154,10 +155,9 @@ def _zip_up(entries):
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as z:
         meta = []
         for i,(fname,data) in enumerate(entries):
-            if data is None: meta.append((fname, None))
-            else:
-                z.writestr(str(i), data)
-                meta.append((fname, str(i)))
+            name = None if data is None else str(i)
+            if name is not None: z.writestr(name, data)
+            meta.append((fname, name))
         z.writestr('_meta', json.dumps(meta))
     return buf.getvalue()
 
@@ -234,12 +234,13 @@ def _trash_files(self:Media, fnames):
 @patch
 def _add_from_server(self:Media, fname, data):
     "Write a downloaded file; returns the db rows to record, as (fname, csum, mtime, dirty) tuples"
-    if norm_fname(fname)==fname:
+    name,csum = norm_fname(fname),_sha1(data)
+    if name==fname:
         p = self.folder/fname
         p.write_bytes(data)
-        return [(fname, _sha1(data), _mtime_s(p), False)]
-    used = add_media_file(self.folder, data, fname)                    # a pre-normalization name: store it corrected
-    return [(fname, None, 0, True), (used, _sha1(data), _mtime_s(self.folder/used), True)]
+        return [(fname, csum, _mtime_s(p), False)]
+    used = _write_unique(self.folder, name, data, csum)
+    return [(fname, None, 0, True), (used, csum, _mtime_s(self.folder/used), True)]
 
 # %% #ef83de16
 @patch
