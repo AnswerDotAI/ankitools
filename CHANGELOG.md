@@ -2,6 +2,18 @@
 
 <!-- do not remove -->
 
+## 0.0.7
+
+### New Features
+
+- Add custom card creation to FastAnki skill using add_card ([#15](https://github.com/AnswerDotAI/fastanki/pull/15)), thanks to [@mattpagett](https://github.com/mattpagett)
+
+### Bug Fixes
+
+- Match deck names literally ([#18](https://github.com/AnswerDotAI/fastanki/pull/18)), thanks to [@jph00](https://github.com/jph00)
+- Register unicase as first apsw connection hook ([#17](https://github.com/AnswerDotAI/fastanki/pull/17)), thanks to [@shuane](https://github.com/shuane)
+
+
 ## 0.0.6
 
 ### New Features
