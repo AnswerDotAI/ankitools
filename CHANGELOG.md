@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.9
+
+### Bug Fixes
+
+- Download remaining media files when AnkiWeb returns a partial batch ([#20](https://github.com/AnswerDotAI/fastanki/pull/20)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.8
 
 ### Bug Fixes
