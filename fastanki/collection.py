@@ -44,26 +44,11 @@ def data_dir():
     "fastanki's data folder (override with FASTANKI_DIR)"
     return Path(os.environ.get('FASTANKI_DIR', '~/.fastanki')).expanduser()
 
-class Collection:
+class _Database:
     def __init__(self, path): self.path,self.con = Path(path),connect(path)
-    @classmethod
-    def open(cls, path=None):
-        "Open collection at `path` (default `data_dir()/collection.anki2`), creating if needed"
-        path = Path(path) if path else data_dir()/'collection.anki2'
-        if not path.exists(): create_collection(path).close()
-        return cls(path)
     def close(self): self.con.close()
     def __enter__(self): return self
     def __exit__(self, *args): self.close()
-    def q(self, sql, *params): return self.con.execute(sql, params).fetchall()
-    def q1(self, sql, *params):
-        "Single value from a single row, or None"
-        r = self.con.execute(sql, params).fetchone()
-        return r[0] if r else None
-    def _dirty(self):
-        "Record that the collection changed, for sync's modification check"
-        # max(...,mod+1) keeps mod strictly increasing: a change in the same ms as the last sync's finish must still look newer, else meta reports 'noChanges' and skips it
-        self.con.execute('update col set mod=max(?, mod+1)', (now_ms(),))
     @contextmanager
     def _tx(self):
         "One write transaction so id allocation and writes stay atomic across connections: BEGIN IMMEDIATE at the top level, nested calls reuse it via a savepoint"
@@ -73,6 +58,23 @@ class Collection:
             except: self.con.execute('ROLLBACK'); raise
         else:
             with self.con: yield
+
+class Collection(_Database):
+    @classmethod
+    def open(cls, path=None):
+        "Open collection at `path` (default `data_dir()/collection.anki2`), creating if needed"
+        path = Path(path) if path else data_dir()/'collection.anki2'
+        if not path.exists(): create_collection(path).close()
+        return cls(path)
+    def q(self, sql, *params): return self.con.execute(sql, params).fetchall()
+    def q1(self, sql, *params):
+        "Single value from a single row, or None"
+        r = self.con.execute(sql, params).fetchone()
+        return r[0] if r else None
+    def _dirty(self):
+        "Record that the collection changed, for sync's modification check"
+        # max(...,mod+1) keeps mod strictly increasing: a change in the same ms as the last sync's finish must still look newer, else meta reports 'noChanges' and skips it
+        self.con.execute('update col set mod=max(?, mod+1)', (now_ms(),))
 
 # %% #bd6d9891
 class NT:

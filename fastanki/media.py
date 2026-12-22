@@ -13,6 +13,7 @@ import zipfile, io, hashlib, unicodedata, json
 from fastcore.utils import *
 from .schema import *
 from .collection import *
+from .collection import _Database
 from .syncer import *
 
 # %% #08bccd3e
@@ -80,16 +81,13 @@ CREATE TABLE meta (dirMod int, lastUsn int);
 INSERT INTO meta VALUES (0, 0);
 """
 
-class Media:
+class Media(_Database):
     "A collection's media folder plus the db tracking its sync state"
     def __init__(self, folder, db_path):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
-        self.con = connect(db_path)
+        super().__init__(db_path)
         if not self.con.execute("select 1 from sqlite_master where name='media'").fetchone(): self.con.execute(MEDIA_SCHEMA)
-    def close(self): self.con.close()
-    def __enter__(self): return self
-    def __exit__(self, *args): self.close()
     def entry(self, fname):
         "(csum, mtime, dirty) for `fname`, or None"
         return self.con.execute('select csum, mtime, dirty from media where fname=?', (fname,)).fetchone()
@@ -126,8 +124,7 @@ def _register_changes(self:Media):
     dirmod = _mtime_ms(self.folder)
     dirmod0,last_usn = self.meta()
     if dirmod==dirmod0: return
-    self.con.execute('BEGIN IMMEDIATE')
-    try:
+    with self._tx():
         mtimes = dict(self.con.execute('select fname, mtime from media where csum is not null'))
         for p in self.folder.iterdir():
             fname = _syncable_fname(p.name)
@@ -142,8 +139,6 @@ def _register_changes(self:Media):
             self.set_entry(fname, csum, mtime, dirty)
         for fname in mtimes: self.set_entry(fname, None, 0, True)                   # in the db, gone from disk
         self.set_meta(dirmod, last_usn)
-        self.con.execute('COMMIT')
-    except: self.con.execute('ROLLBACK'); raise
 
 # %% #72b1edc2
 MAX_ZIP_FILES = 25
@@ -248,52 +243,41 @@ def sync(self:Media, srv, server_usn=None):
     "Sync the media folder with `srv`: pull server changes, push local ones, then verify counts"
     self._register_changes()
     if server_usn is None: server_usn = srv._mjson('begin', dict(v=CLIENT_VER))['usn']
-    acted = False
-    if self.meta()[1]!=server_usn:
-        self._fetch_changes(srv)
-        acted = True
-    if self.pending(1):
-        self._send_changes(srv)
-        acted = True
-    if acted: self._finalize(srv)
+    if self.meta()[1]!=server_usn: self._fetch_changes(srv)
+    elif not self.pending(1): return
+    self._send_changes(srv)
+    self._finalize(srv)
 
 @patch
 def _fetch_changes(self:Media, srv):
-    while True:
-        batch = srv._mjson('mediaChanges', dict(lastUsn=self.meta()[1]))
-        if not batch: return
+    while batch := srv._mjson('mediaChanges', dict(lastUsn=self.meta()[1])):
         dl,rm,cl = self._required_changes(batch)
         self._trash_files(rm)
         added = []
-        for chunk in chunked(dl, MAX_ZIP_FILES):
-            zdata = srv('downloadFiles', dict(files=chunk), prefix='msync')
-            for fname,data in _unzip_down(zdata): added += self._add_from_server(fname, data)
-        self.con.execute('BEGIN IMMEDIATE')
-        try:
+        while dl:
+            zdata = srv('downloadFiles', dict(files=dl[:MAX_ZIP_FILES]), prefix='msync')
+            files = _unzip_down(zdata)
+            if not files: raise ValueError('Empty media download')
+            for fname,data in files: added += self._add_from_server(fname, data)
+            del dl[:len(files)]
+        with self._tx():
             for f in cl: self.con.execute('update media set dirty=0 where fname=?', (f,))
             for f in rm: self.con.execute('delete from media where fname=?', (f,))
             for e in added: self.set_entry(*e)
             self.set_meta(_mtime_ms(self.folder), batch[-1][1])
-            self.con.execute('COMMIT')
-        except: self.con.execute('ROLLBACK'); raise
 
 @patch
 def _send_changes(self:Media, srv):
-    while True:
-        entries = self.pending(MAX_ZIP_FILES)
-        if not entries: return
+    while entries := self.pending(MAX_ZIP_FILES):
         batch = self._gather_zip(entries)
         if batch is None: continue                       # unuploadable entries were pruned; rebuild the batch
         processed,current_usn = srv._mjson('uploadChanges', data=_zip_up(batch))
-        self.con.execute('BEGIN IMMEDIATE')
-        try:
+        with self._tx():
             done = [f for f,_ in batch[:processed]]
             for f in done: self.con.execute('update media set dirty=0 where fname=?', (f,))
             dirmod,last_usn = self.meta()
             # adopt the server's usn only if we produced it all; otherwise another client also uploaded, and the next fetch must see their changes
             if last_usn+len(done)==current_usn: self.set_meta(dirmod, current_usn)
-            self.con.execute('COMMIT')
-        except: self.con.execute('ROLLBACK'); raise
 
 @patch
 def _finalize(self:Media, srv):
