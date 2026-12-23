@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.10
+
+### New Features
+
+- Upload valid media without rebuilding a batch when one file is invalid ([#21](https://github.com/AnswerDotAI/fastanki/pull/21)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.9
 
 ### Bug Fixes
