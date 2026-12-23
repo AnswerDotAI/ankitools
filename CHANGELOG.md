@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.11
+
+### Bug Fixes
+
+- Preserve empty learning and relearning steps during AnkiWeb sync ([#22](https://github.com/AnswerDotAI/fastanki/pull/22)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.10
 
 ### New Features
