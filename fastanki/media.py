@@ -118,27 +118,30 @@ def _syncable_fname(fname):
     if fname!=nfc and sys.platform!='darwin': return None    # only macOS serves NFD names for NFC paths
     return nfc
 
+def _media_files(folder):
+    with os.scandir(folder) as files:
+        for f in files:
+            fname = _syncable_fname(f.name)
+            if fname is None or not f.is_file(): continue
+            stat = f.stat()
+            if 0 < stat.st_size <= MAX_FILE_SIZE: yield fname, int(stat.st_mtime), Path(f)
+
 @patch
 def _register_changes(self:Media):
     "Reconcile the db with the folder: new/changed files become dirty entries, missing files deletion tombstones"
     dirmod = _mtime_ms(self.folder)
-    dirmod0,last_usn = self.meta()
-    if dirmod==dirmod0: return
+    if dirmod==self.meta()[0]: return
     with self._tx():
         mtimes = dict(self.con.execute('select fname, mtime from media where csum is not null'))
-        for p in self.folder.iterdir():
-            fname = _syncable_fname(p.name)
-            if fname is None or not p.is_file(): continue
-            sz = p.stat().st_size
-            if not sz or sz>MAX_FILE_SIZE: continue
+        for fname,mtime,path in _media_files(self.folder):
             prev = mtimes.pop(fname, None)
-            mtime = _mtime_s(p)
             if prev==mtime: continue
-            csum,cur = _sha1(p.read_bytes()),self.entry(fname)
-            dirty = cur[2] if prev is not None and cur and cur[0]==csum else True   # mtime bumped, content unchanged: keep flag
+            csum = _sha1(path.read_bytes())
+            cur = self.entry(fname) if prev is not None else None
+            dirty = not cur or cur[0]!=csum or cur[2]
             self.set_entry(fname, csum, mtime, dirty)
-        for fname in mtimes: self.set_entry(fname, None, 0, True)                   # in the db, gone from disk
-        self.set_meta(dirmod, last_usn)
+        for fname in mtimes: self.set_entry(fname, None, 0, True)
+        self.con.execute('update meta set dirMod=?', (dirmod,))
 
 # %% #72b1edc2
 MAX_ZIP_FILES = 25
