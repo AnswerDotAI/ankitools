@@ -55,38 +55,37 @@ def _other_out(b, reserved):
 _NT_KEYS = {'id','name','type','mod','usn','sortf','did','tmpls','flds','css','latexPre','latexPost','latexsvg','req','originalStockKind','originalId'}
 _FLD_KEYS = {'name','ord','sticky','rtl','plainText','font','size','collapsed','description','excludeFromSearch','id','tag','preventDeletion'}
 _TMPL_KEYS = {'name','ord','did','afmt','bafmt','qfmt','bqfmt','bfont','bsize','id'}
-_REQKIND = {'none':0,'any':1,'all':2}
+
+def _field_from_s11(f):
+    c = notetypes_pb2.Notetype.Field.Config(sticky=bool(f.get('sticky')), rtl=bool(f.get('rtl')),
+        plain_text=bool(f.get('plainText')), font_name=f.get('font','Arial'), font_size=int(f.get('size',20)),
+        description=f.get('description',''), collapsed=bool(f.get('collapsed')),
+        exclude_from_search=bool(f.get('excludeFromSearch')), other=_other_in(f, _FLD_KEYS))
+    if f.get('tag') is not None: c.tag = int(f['tag'])
+    if f.get('preventDeletion'): c.prevent_deletion = True
+    return c
+
+def _template_from_s11(t):
+    return notetypes_pb2.Notetype.Template.Config(q_format=t.get('qfmt',''), a_format=t.get('afmt',''),
+        q_format_browser=t.get('bqfmt',''), a_format_browser=t.get('bafmt',''),
+        target_deck_id=int(t.get('did') or 0), browser_font_name=t.get('bfont',''),
+        browser_font_size=int(t.get('bsize') or 0), other=_other_in(t, _TMPL_KEYS))
+
+def _named_configs(items, convert):
+    for item in sorted(items, key=lambda d:d.get('ord') or 0):
+        c = convert(item)
+        if item.get('id') is not None: c.id = int(item['id'])
+        yield item['name'], c.SerializeToString()
 
 def nt_from_s11(m):
     "Convert a schema-11 notetype dict to (notetype_row, field_rows, template_rows)"
     c = notetypes_pb2.Notetype.Config(kind=int(m['type']), sort_field_idx=int(m['sortf']), css=m.get('css',''),
         target_deck_id_unused=int(m.get('did') or 0), latex_pre=m.get('latexPre',''), latex_post=m.get('latexPost',''),
         latex_svg=bool(m.get('latexsvg')), original_stock_kind=int(m.get('originalStockKind',0)),
-        other=_other_in(m, _NT_KEYS))
+        reqs=card_requirements(m.get('req')), other=_other_in(m, _NT_KEYS))
     if m.get('originalId') is not None: c.original_id = int(m['originalId'])
-    for r in m.get('req') or []:
-        q = c.reqs.add(); q.card_ord,q.kind = int(r[0]),_REQKIND[r[1]]; q.field_ords.extend(map(int,r[2]))
-    ntid = int(m['id'])
-    flds = []
-    for i,f in enumerate(sorted(m['flds'], key=lambda f:f.get('ord') or 0)):
-        fc = notetypes_pb2.Notetype.Field.Config(sticky=bool(f.get('sticky')), rtl=bool(f.get('rtl')),
-            plain_text=bool(f.get('plainText')), font_name=f.get('font','Arial'), font_size=int(f.get('size',20)),
-            description=f.get('description',''), collapsed=bool(f.get('collapsed')),
-            exclude_from_search=bool(f.get('excludeFromSearch')), other=_other_in(f, _FLD_KEYS))
-        if f.get('id') is not None: fc.id = int(f['id'])
-        if f.get('tag') is not None: fc.tag = int(f['tag'])
-        if f.get('preventDeletion'): fc.prevent_deletion = True
-        flds.append((ntid, i, f['name'], fc.SerializeToString()))
-    tmpls = []
-    for i,t in enumerate(sorted(m['tmpls'], key=lambda t:t.get('ord') or 0)):
-        tc = notetypes_pb2.Notetype.Template.Config(q_format=t.get('qfmt',''), a_format=t.get('afmt',''),
-            q_format_browser=t.get('bqfmt',''), a_format_browser=t.get('bafmt',''),
-            target_deck_id=int(t.get('did') or 0), browser_font_name=t.get('bfont',''),
-            browser_font_size=int(t.get('bsize') or 0), other=_other_in(t, _TMPL_KEYS))
-        if t.get('id') is not None: tc.id = int(t['id'])
-        tmpls.append((ntid, i, t['name'], 0, 0, tc.SerializeToString()))
-    row = (ntid, m['name'], int(m['mod']), int(m['usn']), c.SerializeToString())
-    return row, flds, tmpls
+    row = (int(m['id']), m['name'], int(m['mod']), int(m['usn']), c.SerializeToString())
+    return notetype_rows(row, _named_configs(m['flds'], _field_from_s11), _named_configs(m['tmpls'], _template_from_s11))
 
 def nt_to_s11(con, ntid):
     "Convert notetype `ntid`'s rows to a schema-11 dict"
@@ -95,7 +94,7 @@ def nt_to_s11(con, ntid):
     m = dict(id=ntid, name=name, type=c.kind, mod=mtime, usn=usn, sortf=c.sort_field_idx,
         did=c.target_deck_id_unused or None, css=c.css, latexPre=c.latex_pre, latexPost=c.latex_post,
         latexsvg=c.latex_svg, originalStockKind=c.original_stock_kind,
-        req=[[r.card_ord, ['none','any','all'][r.kind], list(r.field_ords)] for r in c.reqs],
+        req=[[r.card_ord, CardRequirement.Kind.Name(r.kind).removeprefix('KIND_').lower(), list(r.field_ords)] for r in c.reqs],
         flds=[], tmpls=[], **_other_out(c.other, _NT_KEYS))
     if c.HasField('original_id'): m['originalId'] = c.original_id
     for ord_,fname,blob in con.execute('select ord, name, config from fields where ntid=? order by ord',(ntid,)):
@@ -160,74 +159,68 @@ def deck_to_s11(con, did):
     return d
 
 # %% #06389df7
-_DCONF_KEYS = {'id','mod','name','usn','maxTaken','autoplay','timer','replayq','new','rev','lapse','dyn',
-    'newMix','newPerDayMinimum','interdayLearningMix','reviewOrder','newSortOrder','newGatherPriority',
-    'buryInterdayLearning','fsrsWeights','fsrsParams5','fsrsParams6','desiredRetention','ignoreRevlogsBeforeDate',
-    'easyDaysPercentages','stopTimerOnAnswer','secondsToShowQuestion','secondsToShowAnswer','questionAction',
-    'answerAction','waitForAudio','sm2Retention','weightSearch'}
-_NEW_KEYS = {'bury','delays','initialFactor','ints','order','perDay'}
-_REV_KEYS = {'bury','ease4','ivlFct','maxIvl','perDay','hardFactor'}
-_LAPSE_KEYS = {'delays','leechAction','leechFails','minInt','mult'}
+_dconf_sections = ('new', 'rev', 'lapse')
 
 def dconf_from_s11(d):
     "Convert a schema-11 deck config dict to a `deck_config` table row"
-    new,rev,lapse = (d.get(k) or {} for k in ('new','rev','lapse'))
-    other = {k:v for k,v in d.items() if k not in _DCONF_KEYS}
-    for k,sub,keys in [('new',new,_NEW_KEYS),('rev',rev,_REV_KEYS),('lapse',lapse,_LAPSE_KEYS)]:
-        o = {kk:vv for kk,vv in sub.items() if kk not in keys}
-        if o: other[k] = o
-    ints = (new.get('ints') or [1,4])
+    # Consume known fields from copies. The remaining fields belong in `other`.
+    d = dict(d)
+    row = int(d.pop('id')), d.pop('name'), int(d.pop('mod')), int(d.pop('usn'))
+    d.pop('dyn', None)
+    sections = {k:dict(d.pop(k,None) or {}) for k in _dconf_sections}
+    new,rev,lapse = sections.values()
+    ints = new.pop('ints', None) or []
+    if len(ints)<2: ints = [1,4]
     c = deck_config_pb2.DeckConfig.Config(
-        learn_steps=[float(x) for x in new.get('delays') or [1.0,10.0]],
-        relearn_steps=[float(x) for x in lapse.get('delays') or [10.0]],
-        new_per_day=int(new.get('perDay',20)), reviews_per_day=int(rev.get('perDay',200)),
-        new_per_day_minimum=int(d.get('newPerDayMinimum') or 0),
-        initial_ease=int(new.get('initialFactor',2500))/1000.0,
-        easy_multiplier=float(rev.get('ease4',1.3)), hard_multiplier=float(rev.get('hardFactor',1.2)),
-        lapse_multiplier=float(lapse.get('mult',0.0)), interval_multiplier=float(rev.get('ivlFct',1.0)),
-        maximum_review_interval=int(rev.get('maxIvl',36500)), minimum_lapse_interval=int(lapse.get('minInt',1)),
+        learn_steps=[float(x) for x in ifnone(new.pop('delays',None), [1.0,10.0])],
+        relearn_steps=[float(x) for x in ifnone(lapse.pop('delays',None), [10.0])],
+        new_per_day=int(new.pop('perDay',20)), reviews_per_day=int(rev.pop('perDay',200)),
+        new_per_day_minimum=int(d.pop('newPerDayMinimum',None) or 0),
+        initial_ease=int(new.pop('initialFactor',2500))/1000.0,
+        easy_multiplier=float(rev.pop('ease4',1.3)), hard_multiplier=float(rev.pop('hardFactor',1.2)),
+        lapse_multiplier=float(lapse.pop('mult',0.0)), interval_multiplier=float(rev.pop('ivlFct',1.0)),
+        maximum_review_interval=int(rev.pop('maxIvl',36500)), minimum_lapse_interval=int(lapse.pop('minInt',1)),
         graduating_interval_good=int(ints[0]), graduating_interval_easy=int(ints[1]),
-        new_card_insert_order=int(new.get('order',1)),
-        new_card_gather_priority=int(d.get('newGatherPriority') or 0),
-        new_card_sort_order=int(d.get('newSortOrder') or 0),
-        review_order=int(d.get('reviewOrder') or 0), new_mix=int(d.get('newMix') or 0),
-        interday_learning_mix=int(d.get('interdayLearningMix') or 0),
-        leech_action=int(lapse.get('leechAction',1)), leech_threshold=int(lapse.get('leechFails',8)),
-        disable_autoplay=not d.get('autoplay',True), cap_answer_time_to_secs=max(int(d.get('maxTaken',60)),0),
-        show_timer=bool(d.get('timer')), stop_timer_on_answer=bool(d.get('stopTimerOnAnswer')),
-        seconds_to_show_question=float(d.get('secondsToShowQuestion') or 0),
-        seconds_to_show_answer=float(d.get('secondsToShowAnswer') or 0),
-        question_action=int(d.get('questionAction') or 0), answer_action=int(d.get('answerAction') or 0),
-        wait_for_audio=d.get('waitForAudio',True), skip_question_when_replaying_answer=not d.get('replayq',True),
-        bury_new=bool(new.get('bury')), bury_reviews=bool(rev.get('bury')),
-        bury_interday_learning=bool(d.get('buryInterdayLearning')),
-        fsrs_params_4=[float(x) for x in d.get('fsrsWeights') or []],
-        fsrs_params_5=[float(x) for x in d.get('fsrsParams5') or []],
-        fsrs_params_6=[float(x) for x in d.get('fsrsParams6') or []],
-        ignore_revlogs_before_date=d.get('ignoreRevlogsBeforeDate',''),
-        easy_days_percentages=[float(x) for x in d.get('easyDaysPercentages') or [1.0]*7],
-        desired_retention=float(d.get('desiredRetention') or 0.9),
-        historical_retention=float(d.get('sm2Retention') or 0.9),
-        param_search=d.get('weightSearch',''),
-        other=json.dumps(other).encode() if other else b'')
-    return (int(d['id']), d['name'], int(d['mod']), int(d['usn']), c.SerializeToString())
+        new_card_insert_order=int(new.pop('order',1)),
+        new_card_gather_priority=int(d.pop('newGatherPriority',None) or 0),
+        new_card_sort_order=int(d.pop('newSortOrder',None) or 0),
+        review_order=int(d.pop('reviewOrder',None) or 0), new_mix=int(d.pop('newMix',None) or 0),
+        interday_learning_mix=int(d.pop('interdayLearningMix',None) or 0),
+        leech_action=int(lapse.pop('leechAction',1)), leech_threshold=int(lapse.pop('leechFails',8)),
+        disable_autoplay=not d.pop('autoplay',True), cap_answer_time_to_secs=max(int(d.pop('maxTaken',60)),0),
+        show_timer=bool(d.pop('timer',None)), stop_timer_on_answer=bool(d.pop('stopTimerOnAnswer',None)),
+        seconds_to_show_question=float(d.pop('secondsToShowQuestion',None) or 0),
+        seconds_to_show_answer=float(d.pop('secondsToShowAnswer',None) or 0),
+        question_action=int(d.pop('questionAction',None) or 0), answer_action=int(d.pop('answerAction',None) or 0),
+        wait_for_audio=d.pop('waitForAudio',True), skip_question_when_replaying_answer=not d.pop('replayq',True),
+        bury_new=bool(new.pop('bury',None)), bury_reviews=bool(rev.pop('bury',None)),
+        bury_interday_learning=bool(d.pop('buryInterdayLearning',None)),
+        fsrs_params_4=[float(x) for x in d.pop('fsrsWeights',None) or []],
+        fsrs_params_5=[float(x) for x in d.pop('fsrsParams5',None) or []],
+        fsrs_params_6=[float(x) for x in d.pop('fsrsParams6',None) or []],
+        ignore_revlogs_before_date=d.pop('ignoreRevlogsBeforeDate',''),
+        easy_days_percentages=[float(x) for x in ifnone(d.pop('easyDaysPercentages',None), [1.0]*7)],
+        desired_retention=float(d.pop('desiredRetention',None) or 0.9),
+        historical_retention=float(d.pop('sm2Retention',None) or 0.9),
+        param_search=d.pop('weightSearch',''))
+    d.update((k,v) for k,v in sections.items() if v)
+    if d: c.other = json.dumps(d).encode()
+    return (*row, c.SerializeToString())
 
 def dconf_to_s11(con, dcid):
     "Convert deck config `dcid`'s row to a schema-11 dict"
     dcid,name,mtime,usn,blob = con.execute('select * from deck_config where id=?',(dcid,)).fetchone()
-    c = deck_config_pb2.DeckConfig.Config(); c.ParseFromString(blob)
+    c = deck_config_pb2.DeckConfig.Config.FromString(blob)
     other = json.loads(c.other) if c.other else {}
     d = dict(id=dcid, mod=mtime, name=name, usn=usn, maxTaken=c.cap_answer_time_to_secs,
-        autoplay=not c.disable_autoplay, timer=1 if c.show_timer else 0, replayq=not c.skip_question_when_replaying_answer,
+        autoplay=not c.disable_autoplay, timer=int(c.show_timer), replayq=not c.skip_question_when_replaying_answer,
         new=dict(bury=c.bury_new, delays=list(c.learn_steps), initialFactor=round(c.initial_ease*1000),
             ints=[c.graduating_interval_good, c.graduating_interval_easy, 0], order=c.new_card_insert_order,
-            perDay=c.new_per_day, **(other.pop('new',{}) if isinstance(other.get('new'),dict) else {})),
+            perDay=c.new_per_day),
         rev=dict(bury=c.bury_reviews, ease4=c.easy_multiplier, ivlFct=c.interval_multiplier,
-            maxIvl=c.maximum_review_interval, perDay=c.reviews_per_day, hardFactor=c.hard_multiplier,
-            **(other.pop('rev',{}) if isinstance(other.get('rev'),dict) else {})),
+            maxIvl=c.maximum_review_interval, perDay=c.reviews_per_day, hardFactor=c.hard_multiplier),
         lapse=dict(delays=list(c.relearn_steps), leechAction=c.leech_action, leechFails=c.leech_threshold,
-            minInt=c.minimum_lapse_interval, mult=c.lapse_multiplier,
-            **(other.pop('lapse',{}) if isinstance(other.get('lapse'),dict) else {})),
+            minInt=c.minimum_lapse_interval, mult=c.lapse_multiplier),
         dyn=False, newMix=c.new_mix, newPerDayMinimum=c.new_per_day_minimum,
         interdayLearningMix=c.interday_learning_mix, reviewOrder=c.review_order,
         newSortOrder=c.new_card_sort_order, newGatherPriority=c.new_card_gather_priority,
@@ -238,8 +231,9 @@ def dconf_to_s11(con, dcid):
         secondsToShowQuestion=c.seconds_to_show_question, secondsToShowAnswer=c.seconds_to_show_answer,
         questionAction=c.question_action, answerAction=c.answer_action, waitForAudio=c.wait_for_audio,
         sm2Retention=c.historical_retention, weightSearch=c.param_search)
-    d.update(other)
-    return d
+    for k in _dconf_sections:
+        if isinstance(extra := other.pop(k, None), dict): d[k] = extra | d[k]
+    return other | d
 
 # %% #b2573bfc
 GRAVE_CARD,GRAVE_NOTE,GRAVE_DECK = 0,1,2
@@ -286,11 +280,7 @@ def _apply_changes(self:Collection, ch, new_usn):
     for m in ch.get('models') or []:
         row,flds,tmpls = nt_from_s11(m)
         if stale('notetypes', row[0], row[2]): continue
-        self.con.execute('delete from fields where ntid=?',(row[0],))
-        self.con.execute('delete from templates where ntid=?',(row[0],))
-        self.con.execute('insert or replace into notetypes values (?,?,?,?,?)', row)
-        self.con.executemany('insert into fields values (?,?,?,?)', flds)
-        self.con.executemany('insert into templates values (?,?,?,?,?,?)', tmpls)
+        write_notetype(self.con, row, flds, tmpls, replace=True)
     decks,dconf = ch.get('decks') or [[],[]]
     for d in decks:
         r = deck_from_s11(d)
