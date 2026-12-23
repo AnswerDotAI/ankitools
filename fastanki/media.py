@@ -145,7 +145,7 @@ MAX_ZIP_FILES = 25
 TARGET_ZIP_BYTES = int(2.5*1024*1024)
 
 def _zip_up(entries):
-    "Zip [(fname, data|None)] for upload; None data records a deletion"
+    "Upload zip and its ordered (filename, entry name) pairs. None records a deletion."
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as z:
         meta = []
@@ -154,7 +154,7 @@ def _zip_up(entries):
             if name is not None: z.writestr(name, data)
             meta.append((fname, name))
         z.writestr('_meta', json.dumps(meta))
-    return buf.getvalue()
+    return buf.getvalue(),meta
 
 def _unzip_down(zdata):
     "[(fname, data)] from a downloaded zip"
@@ -164,24 +164,20 @@ def _unzip_down(zdata):
 
 @patch
 def _gather_zip(self:Media, entries):
-    "[(fname, data|None)] to upload for pending `entries`; None if bad entries were pruned and the batch must be rebuilt"
-    bad,out,size = [],[],0
+    "Yield (filename, bytes or None for a deletion), pruning files that can't be uploaded."
+    size = 0
     for fname,csum,_ in entries:
         if size>TARGET_ZIP_BYTES: break
-        if sys.platform=='darwin' and unicodedata.normalize('NFC', fname)!=fname:   # pre-normalization Anki left NFD names in dbs
-            bad.append(fname)
-            continue
-        data = None
-        if csum is not None and (self.folder/fname).exists():
-            data = (self.folder/fname).read_bytes()
-            if not data or len(data)>MAX_FILE_SIZE or norm_fname(fname)!=fname:
-                bad.append(fname)
+        if csum is None: valid = sys.platform!='darwin' or unicodedata.is_normalized('NFC', fname)
+        else: valid = _syncable_fname(fname)==fname
+        if valid:
+            path = self.folder/fname
+            data = path.read_bytes() if csum is not None and path.exists() else None
+            if data is None or 0 < len(data) <= MAX_FILE_SIZE:
+                if data: size += len(data)
+                yield fname,data
                 continue
-            size += len(data)
-        out.append((fname, data))
-    if not bad: return out
-    for f in bad: self.con.execute('delete from media where fname=?', (f,))
-    return None
+        self.con.execute('delete from media where fname=?', (fname,))
 
 # %% #4145f907
 class MediaSanityFailed(Exception): pass
@@ -230,12 +226,12 @@ def _trash_files(self:Media, fnames):
 def _add_from_server(self:Media, fname, data):
     "Write a downloaded file; returns the db rows to record, as (fname, csum, mtime, dirty) tuples"
     name,csum = norm_fname(fname),_sha1(data)
-    if name==fname:
-        p = self.folder/fname
-        p.write_bytes(data)
-        return [(fname, csum, _mtime_s(p), False)]
-    used = _write_unique(self.folder, name, data, csum)
-    return [(fname, None, 0, True), (used, csum, _mtime_s(self.folder/used), True)]
+    renamed = name!=fname
+    if renamed: name = _write_unique(self.folder, name, data, csum)
+    else: (self.folder/name).write_bytes(data)
+    rows = [(fname, None, 0, True)] if renamed else []
+    rows.append((name, csum, _mtime_s(self.folder/name), renamed))
+    return rows
 
 # %% #ef83de16
 @patch
@@ -269,15 +265,14 @@ def _fetch_changes(self:Media, srv):
 @patch
 def _send_changes(self:Media, srv):
     while entries := self.pending(MAX_ZIP_FILES):
-        batch = self._gather_zip(entries)
-        if batch is None: continue                       # unuploadable entries were pruned; rebuild the batch
-        processed,current_usn = srv._mjson('uploadChanges', data=_zip_up(batch))
+        data,meta = _zip_up(self._gather_zip(entries))
+        if not meta: continue
+        processed,current_usn = srv._mjson('uploadChanges', data=data)
         with self._tx():
-            done = [f for f,_ in batch[:processed]]
-            for f in done: self.con.execute('update media set dirty=0 where fname=?', (f,))
+            for fname,_ in meta[:processed]: self.con.execute('update media set dirty=0 where fname=?', (fname,))
             dirmod,last_usn = self.meta()
             # adopt the server's usn only if we produced it all; otherwise another client also uploaded, and the next fetch must see their changes
-            if last_usn+len(done)==current_usn: self.set_meta(dirmod, current_usn)
+            if last_usn+processed==current_usn: self.set_meta(dirmod, current_usn)
 
 @patch
 def _finalize(self:Media, srv):
