@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.12
+
+### Bug Fixes
+
+- Use the saved sync server when signing in again ([#23](https://github.com/AnswerDotAI/fastanki/pull/23)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.11
 
 ### Bug Fixes
