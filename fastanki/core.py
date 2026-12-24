@@ -16,6 +16,8 @@ from .syncer import *
 from .media import *
 
 # %% #eec56ce5
+def _split_tags(tags): return tags.split() if tags is not None else None
+
 def add_card(
     model:str='Basic', # Notetype name (the tool description lists each notetype's fields)
     deck:str='Default', # Deck name (`::` for nesting; created if needed)
@@ -24,7 +26,7 @@ def add_card(
 ):
     "Add a card of any notetype, returning the new note id. Field names must match the notetype."
     with Collection.open() as col:
-        return col.add(model=model, deck=deck, tags=tags.split() if tags else None, **(fields or {})).id
+        return col.add(model=model, deck=deck, tags=_split_tags(tags), **(fields or {})).id
 
 def add_fb_card(
     front:str, # Front (question) text
@@ -104,12 +106,8 @@ def update_fb_note(
     add_tags:str=None, # Space-separated tags to add, keeping existing ones
 ):
     "Update a Basic note's front/back and/or tags."
-    kw = {}
-    if front: kw['Front'] = front
-    if back: kw['Back'] = back
-    if tags: tags = tags.split()
-    if add_tags: add_tags = add_tags.split()
-    return update_note(note_id, tags=tags, add_tags=add_tags, **kw)
+    fields = filter_values(dict(Front=front, Back=back), bool)
+    return update_note(note_id, tags=_split_tags(tags), add_tags=_split_tags(add_tags), **fields)
 
 def del_note(
     notes:list, # Note ids (or `Note` objects) to delete, along with their cards
