@@ -459,10 +459,9 @@ def load_auth(self:Collection, endpoint=None):
 @patch
 def sync(self:Collection, user=None, passw=None, endpoint=None, upload=False):
     "Sync with AnkiWeb (or `endpoint`): logs in if needed, handles delta and full syncs"
-    srv = self.load_auth(endpoint)
-    if srv is None or (user and not srv.hkey):
+    srv = self.load_auth(endpoint) or SyncServer(endpoint)
+    if not srv.hkey:
         if not (user and passw): raise ValueError("No saved auth; pass user and passw")
-        srv = SyncServer(endpoint)
         srv.login(user, passw)
     try: res = self.sync_collection(srv)
     except FullSyncRequired as e:
