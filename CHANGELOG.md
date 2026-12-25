@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.16
+
+### New Features
+
+- Reuse the authenticated client for collection and media sync ([#27](https://github.com/AnswerDotAI/fastanki/pull/27)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.15
 
 ### Bug Fixes
