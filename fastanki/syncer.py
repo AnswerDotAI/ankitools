@@ -458,8 +458,8 @@ def load_auth(self:Collection, endpoint=None):
     return SyncServer(endpoint or a['endpoint'], a['hkey'])
 
 @patch
-def sync(self:Collection, user=None, passw=None, endpoint=None, upload=False):
-    "Sync with AnkiWeb (or `endpoint`): logs in if needed, handles delta and full syncs"
+def sync(self:Collection, user=None, passw=None, endpoint=None, upload=False, media=False):
+    "Log in if needed, perform a delta or full sync with AnkiWeb or `endpoint`, then optionally sync media with the same client."
     srv = self.load_auth(endpoint) or SyncServer(endpoint)
     if not srv.hkey:
         if not (user and passw): raise ValueError("No saved auth; pass user and passw")
@@ -477,6 +477,7 @@ def sync(self:Collection, user=None, passw=None, endpoint=None, upload=False):
             self.full_download(srv)
         res = 'full sync'
     self.save_auth(srv)
+    if media: self.sync_media(srv)
     return res
 
 # %% #2bb9df91
