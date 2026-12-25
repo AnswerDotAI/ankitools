@@ -113,10 +113,8 @@ def _mtime_s(p): return int(p.stat().st_mtime)
 
 def _syncable_fname(fname):
     "The NFC form of `fname` if sync can use it, else None"
-    nfc = unicodedata.normalize('NFC', fname)
-    if norm_fname(nfc)!=nfc or _NONSYNCABLE.match(nfc): return None
-    if fname!=nfc and sys.platform!='darwin': return None    # only macOS serves NFD names for NFC paths
-    return nfc
+    if sys.platform=='darwin': fname = unicodedata.normalize('NFC', fname)  # macOS serves NFD names for NFC paths
+    if norm_fname(fname)==fname and not _NONSYNCABLE.match(fname): return fname
 
 def _media_files(folder):
     with os.scandir(folder) as files:
@@ -174,8 +172,10 @@ def _gather_zip(self:Media, entries):
         if csum is None: valid = sys.platform!='darwin' or unicodedata.is_normalized('NFC', fname)
         else: valid = _syncable_fname(fname)==fname
         if valid:
-            path = self.folder/fname
-            data = path.read_bytes() if csum is not None and path.exists() else None
+            try: data = (self.folder/fname).read_bytes() if csum is not None else None
+            except FileNotFoundError:
+                self.set_entry(fname, None, 0, True)
+                data = None
             if data is None or 0 < len(data) <= MAX_FILE_SIZE:
                 if data: size += len(data)
                 yield fname,data
