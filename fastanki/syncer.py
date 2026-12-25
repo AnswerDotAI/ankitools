@@ -160,6 +160,7 @@ def deck_to_s11(con, did):
 
 # %% #06389df7
 _dconf_sections = ('new', 'rev', 'lapse')
+_DeckConfig = deck_config_pb2.DeckConfig.Config
 
 def dconf_from_s11(d):
     "Convert a schema-11 deck config dict to a `deck_config` table row"
@@ -171,7 +172,7 @@ def dconf_from_s11(d):
     new,rev,lapse = sections.values()
     ints = new.pop('ints', None) or []
     if len(ints)<2: ints = [1,4]
-    c = deck_config_pb2.DeckConfig.Config(
+    c = _DeckConfig(
         learn_steps=[float(x) for x in ifnone(new.pop('delays',None), [1.0,10.0])],
         relearn_steps=[float(x) for x in ifnone(lapse.pop('delays',None), [10.0])],
         new_per_day=int(new.pop('perDay',20)), reviews_per_day=int(rev.pop('perDay',200)),
@@ -181,7 +182,7 @@ def dconf_from_s11(d):
         lapse_multiplier=float(lapse.pop('mult',0.0)), interval_multiplier=float(rev.pop('ivlFct',1.0)),
         maximum_review_interval=int(rev.pop('maxIvl',36500)), minimum_lapse_interval=int(lapse.pop('minInt',1)),
         graduating_interval_good=int(ints[0]), graduating_interval_easy=int(ints[1]),
-        new_card_insert_order=int(new.pop('order',1)),
+        new_card_insert_order=_DeckConfig.NEW_CARD_INSERT_ORDER_RANDOM if int(new.pop('order',1))==0 else _DeckConfig.NEW_CARD_INSERT_ORDER_DUE,
         new_card_gather_priority=int(d.pop('newGatherPriority',None) or 0),
         new_card_sort_order=int(d.pop('newSortOrder',None) or 0),
         review_order=int(d.pop('reviewOrder',None) or 0), new_mix=int(d.pop('newMix',None) or 0),
@@ -210,13 +211,13 @@ def dconf_from_s11(d):
 def dconf_to_s11(con, dcid):
     "Convert deck config `dcid`'s row to a schema-11 dict"
     dcid,name,mtime,usn,blob = con.execute('select * from deck_config where id=?',(dcid,)).fetchone()
-    c = deck_config_pb2.DeckConfig.Config.FromString(blob)
+    c = _DeckConfig.FromString(blob)
     other = json.loads(c.other) if c.other else {}
     d = dict(id=dcid, mod=mtime, name=name, usn=usn, maxTaken=c.cap_answer_time_to_secs,
         autoplay=not c.disable_autoplay, timer=int(c.show_timer), replayq=not c.skip_question_when_replaying_answer,
         new=dict(bury=c.bury_new, delays=list(c.learn_steps), initialFactor=round(c.initial_ease*1000),
-            ints=[c.graduating_interval_good, c.graduating_interval_easy, 0], order=c.new_card_insert_order,
-            perDay=c.new_per_day),
+            ints=[c.graduating_interval_good, c.graduating_interval_easy, 0],
+            order=0 if c.new_card_insert_order==_DeckConfig.NEW_CARD_INSERT_ORDER_RANDOM else 1, perDay=c.new_per_day),
         rev=dict(bury=c.bury_reviews, ease4=c.easy_multiplier, ivlFct=c.interval_multiplier,
             maxIvl=c.maximum_review_interval, perDay=c.reviews_per_day, hardFactor=c.hard_multiplier),
         lapse=dict(delays=list(c.relearn_steps), leechAction=c.leech_action, leechFails=c.leech_threshold,
