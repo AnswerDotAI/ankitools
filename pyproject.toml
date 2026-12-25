@@ -15,7 +15,7 @@ dependencies = ['fastcore', 'httpx', 'zstandard', 'protobuf>=6.31', 'apsw']
 version = "0.0.13"
 
 [project.optional-dependencies]
-dev = ['anki', 'pytest', 'pytest-timeout', 'fastcore>=2.1.18', 'apswutils']
+dev = ['anki', 'pytest', 'pytest-timeout', 'fastcore>=2.3.24', 'apswutils']
 
 
 [project.urls]

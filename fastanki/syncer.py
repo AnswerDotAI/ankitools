@@ -485,19 +485,16 @@ def start_sync_server(
     passw:str='s3kret', # Password for `user`
 ):
     "Start the anki wheel's sync server on a free port, returning (process, endpoint); it stops at exit, or sooner via `.terminate()`"
-    import subprocess, socket, atexit
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        port = s.getsockname()[1]
-    env = dict(SYNC_BASE=str(base), SYNC_USER1=f'{user}:{passw}', SYNC_HOST='127.0.0.1', SYNC_PORT=str(port))
+    import subprocess, atexit
+    from fastcore.net import free_port, wait_port
+    host = '127.0.0.1'
+    port = free_port(host)
+    env = dict(SYNC_BASE=str(base), SYNC_USER1=f'{user}:{passw}', SYNC_HOST=host, SYNC_PORT=str(port))
     proc = subprocess.Popen([sys.executable, '-m', 'anki.syncserver'], env=os.environ|env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     atexit.register(proc.terminate)
-    ep = f'http://127.0.0.1:{port}/'
-    for _ in range(100):
-        if proc.poll() is not None: raise RuntimeError('sync server died at startup')
-        try:
-            httpx.get(ep, timeout=1)
-            return proc, ep
-        except httpx.TransportError: time.sleep(0.1)
-    raise RuntimeError('sync server never came up')
+    try: wait_port(port, host=host, proc=proc, max_wait=10)
+    except TimeoutError:
+        proc.terminate()
+        raise
+    return proc, f'http://{host}:{port}/'
