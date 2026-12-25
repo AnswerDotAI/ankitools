@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.13
+
+### Bug Fixes
+
+- Stop the local Anki sync server when startup times out ([#24](https://github.com/AnswerDotAI/fastanki/pull/24)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.12
 
 ### Bug Fixes
