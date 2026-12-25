@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.15
+
+### Bug Fixes
+
+- Record media files that disappear during upload as deletions ([#26](https://github.com/AnswerDotAI/fastanki/pull/26)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.14
 
 ### Bug Fixes
