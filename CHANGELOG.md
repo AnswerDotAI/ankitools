@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.14
+
+### Bug Fixes
+
+- Preserve new-card insertion order during Anki sync ([#25](https://github.com/AnswerDotAI/fastanki/pull/25)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.13
 
 ### Bug Fixes
