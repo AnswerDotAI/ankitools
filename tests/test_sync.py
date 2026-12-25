@@ -223,9 +223,7 @@ def test_media_round_trip(server, tmp_path):
     img = col.add_media(b'PNG our image', 'pic.png')
     assert img == 'pic.png'
     col.add(Front=f'What is this? <img src="{img}">', Back='our pic')
-    col.sync(user='tester', passw='s3kret', endpoint=ep, upload=True)
-    col.sync_media()
-    col.sync_media()                                                  # caught up: a no-op
+    col.sync(user='tester', passw='s3kret', endpoint=ep, upload=True, media=True)
 
     # anki as second client: pull collection and media, verify bytes and reference integrity
     oc,auth = _second_client(tmp_path, ep)
@@ -234,6 +232,7 @@ def test_media_round_trip(server, tmp_path):
     assert (med/'pic.png').read_bytes() == b'PNG our image'
     chk = oc.media.check()                                            # oracle: nothing missing, nothing unused
     assert not chk.missing and not chk.unused
+    col.sync_media()                                                  # caught up: a no-op
 
     # oracle adds a file and deletes ours; we pull both (their file arrives, our deletion lands in media.trash)
     (tmp_path/'oracle.mp3').write_bytes(b'ORACLE AUDIO')

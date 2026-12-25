@@ -124,10 +124,7 @@ def sync(
     media:bool=True, # Also sync media files
 ):
     "Sync the default collection with AnkiWeb. Pass credentials the first time; they're saved after that."
-    with Collection.open() as col:
-        res = col.sync(user=user, passw=passw, endpoint=endpoint, upload=upload)
-        if media: col.sync_media()
-        return res
+    with Collection.open() as col: return col.sync(user=user, passw=passw, endpoint=endpoint, upload=upload, media=media)
 
 # %% #6ab4881e
 def anki_tools(): print('&`[add_card, add_fb_card, add_cloze_card, add_media, find_notes, find_note_ids, find_cards, find_card_ids, get_note, del_note, update_fb_note, sync]`')
