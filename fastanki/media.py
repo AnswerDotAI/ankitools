@@ -245,7 +245,9 @@ def sync(self:Media, srv, server_usn=None):
     if self.meta()[1]!=server_usn: self._fetch_changes(srv)
     elif not self.pending(1): return
     self._send_changes(srv)
-    self._finalize(srv)
+    if srv._mjson('mediaSanity', dict(local=self.count()))!='OK':
+        self.force_resync()
+        raise MediaSanityFailed()
 
 @patch
 def _fetch_changes(self:Media, srv):
@@ -273,15 +275,8 @@ def _send_changes(self:Media, srv):
         processed,current_usn = srv._mjson('uploadChanges', data=data)
         with self._tx():
             for fname,_ in meta[:processed]: self.con.execute('update media set dirty=0 where fname=?', (fname,))
-            dirmod,last_usn = self.meta()
             # adopt the server's usn only if we produced it all; otherwise another client also uploaded, and the next fetch must see their changes
-            if last_usn+processed==current_usn: self.set_meta(dirmod, current_usn)
-
-@patch
-def _finalize(self:Media, srv):
-    if srv._mjson('mediaSanity', dict(local=self.count()))!='OK':
-        self.force_resync()
-        raise MediaSanityFailed()
+            self.con.execute('update meta set lastUsn=? where lastUsn+?=?', (current_usn, processed, current_usn))
 
 # %% #83ecb705
 @patch
