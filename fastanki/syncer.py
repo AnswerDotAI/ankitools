@@ -90,7 +90,7 @@ def nt_from_s11(m):
 def nt_to_s11(con, ntid):
     "Convert notetype `ntid`'s rows to a schema-11 dict"
     name,mtime,usn,blob = con.execute('select name, mtime_secs, usn, config from notetypes where id=?',(ntid,)).fetchone()
-    c = notetypes_pb2.Notetype.Config(); c.ParseFromString(blob)
+    c = notetypes_pb2.Notetype.Config.FromString(blob)
     m = dict(id=ntid, name=name, type=c.kind, mod=mtime, usn=usn, sortf=c.sort_field_idx,
         did=c.target_deck_id_unused or None, css=c.css, latexPre=c.latex_pre, latexPost=c.latex_post,
         latexsvg=c.latex_svg, originalStockKind=c.original_stock_kind,
@@ -98,7 +98,7 @@ def nt_to_s11(con, ntid):
         flds=[], tmpls=[], **_other_out(c.other, _NT_KEYS))
     if c.HasField('original_id'): m['originalId'] = c.original_id
     for ord_,fname,blob in con.execute('select ord, name, config from fields where ntid=? order by ord',(ntid,)):
-        fc = notetypes_pb2.Notetype.Field.Config(); fc.ParseFromString(blob)
+        fc = notetypes_pb2.Notetype.Field.Config.FromString(blob)
         f = dict(name=fname, ord=ord_, sticky=fc.sticky, rtl=fc.rtl, plainText=fc.plain_text,
             font=fc.font_name, size=fc.font_size, description=fc.description, collapsed=fc.collapsed,
             excludeFromSearch=fc.exclude_from_search, **_other_out(fc.other, _FLD_KEYS))
@@ -107,7 +107,7 @@ def nt_to_s11(con, ntid):
         f['preventDeletion'] = fc.prevent_deletion
         m['flds'].append(f)
     for ord_,tname,blob in con.execute('select ord, name, config from templates where ntid=? order by ord',(ntid,)):
-        tc = notetypes_pb2.Notetype.Template.Config(); tc.ParseFromString(blob)
+        tc = notetypes_pb2.Notetype.Template.Config.FromString(blob)
         t = dict(name=tname, ord=ord_, qfmt=tc.q_format, afmt=tc.a_format, bqfmt=tc.q_format_browser,
             bafmt=tc.a_format_browser, did=tc.target_deck_id or None, bfont=tc.browser_font_name,
             bsize=tc.browser_font_size, **_other_out(tc.other, _TMPL_KEYS))
@@ -116,8 +116,9 @@ def nt_to_s11(con, ntid):
     return m
 
 # %% #6bbd993f
+_limits = {'reviewLimit':'review_limit', 'newLimit':'new_limit'}
 _DECK_KEYS = {'id','mod','name','usn','lrnToday','revToday','newToday','timeToday','collapsed','browserCollapsed',
-              'desc','md','dyn','conf','extendNew','extendRev','reviewLimit','newLimit','reviewLimitToday','newLimitToday','desiredRetention'}
+              'desc','md','dyn','conf','extendNew','extendRev','desiredRetention',*_limits,*(k+'Today' for k in _limits)}
 
 def deck_from_s11(d):
     "Convert a schema-11 deck dict to a `decks` table row (filtered decks unsupported: kept as-is if present locally)"
@@ -131,8 +132,8 @@ def deck_from_s11(d):
         other=_other_in(d, _DECK_KEYS))
     normal = decks_pb2.Deck.Normal(config_id=int(d.get('conf',1)), extend_new=max(int(d.get('extendNew') or 0),0),
         extend_review=max(int(d.get('extendRev') or 0),0), markdown_description=bool(d.get('md')),
-        description=d.get('desc',''))
-    for k,f in [('reviewLimit','review_limit'),('newLimit','new_limit')]:
+        description=d.get('desc',''), **{f+'_today':d.get(k+'Today') for k,f in _limits.items()})
+    for k,f in _limits.items():
         if d.get(k) is not None: setattr(normal, f, int(d[k]))
     if d.get('desiredRetention') is not None: normal.desired_retention = int(d['desiredRetention'])/100.0
     kind = decks_pb2.Deck.KindContainer(normal=normal)
@@ -141,10 +142,10 @@ def deck_from_s11(d):
 def deck_to_s11(con, did):
     "Convert deck `did`'s row to a schema-11 dict"
     did,name,mtime,usn,cb,kb = con.execute('select * from decks where id=?',(did,)).fetchone()
-    c = decks_pb2.Deck.Common(); c.ParseFromString(cb)
-    k = decks_pb2.Deck.KindContainer(); k.ParseFromString(kb)
-    assert k.WhichOneof('kind')=='normal', "Filtered decks not supported"
-    n = k.normal
+    c = decks_pb2.Deck.Common.FromString(cb)
+    kind = decks_pb2.Deck.KindContainer.FromString(kb)
+    assert kind.WhichOneof('kind')=='normal', "Filtered decks not supported"
+    n = kind.normal
     day = c.last_day_studied
     d = dict(id=did, mod=mtime, name=name.replace('\x1f','::'), usn=usn,
         lrnToday=[day,c.learning_studied], revToday=[day,c.review_studied],
@@ -153,13 +154,20 @@ def deck_to_s11(con, did):
         desc=n.description, dyn=0, conf=n.config_id or 1,
         extendNew=n.extend_new, extendRev=n.extend_review, **_other_out(c.other, _DECK_KEYS))
     if n.markdown_description: d['md'] = True
-    if n.HasField('review_limit'): d['reviewLimit'] = n.review_limit
-    if n.HasField('new_limit'): d['newLimit'] = n.new_limit
+    for k,f in _limits.items():
+        if n.HasField(f): d[k] = getattr(n,f)
+        if n.HasField(f+'_today'):
+            cap = getattr(n, f+'_today')
+            d[k+'Today'] = dict(limit=cap.limit, today=cap.today)
     if n.HasField('desired_retention'): d['desiredRetention'] = round(n.desired_retention*100)
     return d
 
 # %% #06389df7
 _dconf_sections = ('new', 'rev', 'lapse')
+_dconf_ints = dict(newMix='new_mix', newPerDayMinimum='new_per_day_minimum',
+    interdayLearningMix='interday_learning_mix', reviewOrder='review_order',
+    newSortOrder='new_card_sort_order', newGatherPriority='new_card_gather_priority',
+    questionAction='question_action', answerAction='answer_action')
 _DeckConfig = deck_config_pb2.DeckConfig.Config
 
 def dconf_from_s11(d):
@@ -176,23 +184,18 @@ def dconf_from_s11(d):
         learn_steps=[float(x) for x in ifnone(new.pop('delays',None), [1.0,10.0])],
         relearn_steps=[float(x) for x in ifnone(lapse.pop('delays',None), [10.0])],
         new_per_day=int(new.pop('perDay',20)), reviews_per_day=int(rev.pop('perDay',200)),
-        new_per_day_minimum=int(d.pop('newPerDayMinimum',None) or 0),
+        **{attr:int(d.pop(k,None) or 0) for k,attr in _dconf_ints.items()},
         initial_ease=int(new.pop('initialFactor',2500))/1000.0,
         easy_multiplier=float(rev.pop('ease4',1.3)), hard_multiplier=float(rev.pop('hardFactor',1.2)),
         lapse_multiplier=float(lapse.pop('mult',0.0)), interval_multiplier=float(rev.pop('ivlFct',1.0)),
         maximum_review_interval=int(rev.pop('maxIvl',36500)), minimum_lapse_interval=int(lapse.pop('minInt',1)),
         graduating_interval_good=int(ints[0]), graduating_interval_easy=int(ints[1]),
         new_card_insert_order=_DeckConfig.NEW_CARD_INSERT_ORDER_RANDOM if int(new.pop('order',1))==0 else _DeckConfig.NEW_CARD_INSERT_ORDER_DUE,
-        new_card_gather_priority=int(d.pop('newGatherPriority',None) or 0),
-        new_card_sort_order=int(d.pop('newSortOrder',None) or 0),
-        review_order=int(d.pop('reviewOrder',None) or 0), new_mix=int(d.pop('newMix',None) or 0),
-        interday_learning_mix=int(d.pop('interdayLearningMix',None) or 0),
         leech_action=int(lapse.pop('leechAction',1)), leech_threshold=int(lapse.pop('leechFails',8)),
         disable_autoplay=not d.pop('autoplay',True), cap_answer_time_to_secs=max(int(d.pop('maxTaken',60)),0),
         show_timer=bool(d.pop('timer',None)), stop_timer_on_answer=bool(d.pop('stopTimerOnAnswer',None)),
         seconds_to_show_question=float(d.pop('secondsToShowQuestion',None) or 0),
         seconds_to_show_answer=float(d.pop('secondsToShowAnswer',None) or 0),
-        question_action=int(d.pop('questionAction',None) or 0), answer_action=int(d.pop('answerAction',None) or 0),
         wait_for_audio=d.pop('waitForAudio',True), skip_question_when_replaying_answer=not d.pop('replayq',True),
         bury_new=bool(new.pop('bury',None)), bury_reviews=bool(rev.pop('bury',None)),
         bury_interday_learning=bool(d.pop('buryInterdayLearning',None)),
@@ -222,15 +225,13 @@ def dconf_to_s11(con, dcid):
             maxIvl=c.maximum_review_interval, perDay=c.reviews_per_day, hardFactor=c.hard_multiplier),
         lapse=dict(delays=list(c.relearn_steps), leechAction=c.leech_action, leechFails=c.leech_threshold,
             minInt=c.minimum_lapse_interval, mult=c.lapse_multiplier),
-        dyn=False, newMix=c.new_mix, newPerDayMinimum=c.new_per_day_minimum,
-        interdayLearningMix=c.interday_learning_mix, reviewOrder=c.review_order,
-        newSortOrder=c.new_card_sort_order, newGatherPriority=c.new_card_gather_priority,
+        dyn=False, **{k:getattr(c,attr) for k,attr in _dconf_ints.items()},
         buryInterdayLearning=c.bury_interday_learning, fsrsWeights=list(c.fsrs_params_4),
         fsrsParams5=list(c.fsrs_params_5), fsrsParams6=list(c.fsrs_params_6),
         desiredRetention=c.desired_retention, ignoreRevlogsBeforeDate=c.ignore_revlogs_before_date,
         easyDaysPercentages=list(c.easy_days_percentages), stopTimerOnAnswer=c.stop_timer_on_answer,
         secondsToShowQuestion=c.seconds_to_show_question, secondsToShowAnswer=c.seconds_to_show_answer,
-        questionAction=c.question_action, answerAction=c.answer_action, waitForAudio=c.wait_for_audio,
+        waitForAudio=c.wait_for_audio,
         sm2Retention=c.historical_retention, weightSearch=c.param_search)
     for k in _dconf_sections:
         if isinstance(extra := other.pop(k, None), dict): d[k] = extra | d[k]
@@ -344,7 +345,7 @@ def _apply_chunk(self:Collection, chunk):
         sortf = 0
         blob = self.con.execute('select config from notetypes where id=?',(r[2],)).fetchone()
         if blob:
-            cfg = notetypes_pb2.Notetype.Config(); cfg.ParseFromString(blob[0])
+            cfg = notetypes_pb2.Notetype.Config.FromString(blob[0])
             sortf = min(cfg.sort_field_idx, len(vals)-1)
         r = list(r)
         r[7],r[8] = strip_html_media(vals[sortf]), field_csum(vals[0])
