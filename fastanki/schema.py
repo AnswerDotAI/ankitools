@@ -210,8 +210,7 @@ def field_cfg(
     return c.SerializeToString()
 
 def template_cfg(q, a):
-    c = notetypes_pb2.Notetype.Template.Config(q_format=q, a_format=a, id=random.getrandbits(63))
-    return c.SerializeToString()
+    return notetypes_pb2.Notetype.Template.Config(q_format=q, a_format=a, id=random.getrandbits(63)).SerializeToString()
 
 CardRequirement = notetypes_pb2.Notetype.Config.CardRequirement
 
@@ -226,9 +225,8 @@ def notetype_cfg(
     reqs=None, # [(card_ord, 'any'|'all', [field_ords])] card generation requirements
     css=CARD_CSS,
 ):
-    c = notetypes_pb2.Notetype.Config(kind=kind, css=css, latex_pre=LATEX_PRE, latex_post=LATEX_POST,
-        original_stock_kind=stock, reqs=card_requirements(reqs))
-    return c.SerializeToString()
+    return notetypes_pb2.Notetype.Config(kind=kind, css=css, latex_pre=LATEX_PRE, latex_post=LATEX_POST,
+        original_stock_kind=stock, reqs=card_requirements(reqs)).SerializeToString()
 
 # %% #7ba75f8b
 def notetype_rows(row, flds, tmpls):
@@ -254,15 +252,17 @@ def add_notetype(con, name, flds, tmpls, cfg):
     write_notetype(con, *notetype_rows((ntid, name, 0, 0, cfg), flds, tmpls))
     return ntid
 
+_require_first_field = [(0,'any',[0])]
+
 def add_basic(con):
     tmpl = template_cfg('{{Front}}', '{{FrontSide}}\n\n<hr id=answer>\n\n{{Back}}')
-    cfg = notetype_cfg(stock=STOCK.Value('ORIGINAL_STOCK_KIND_BASIC'), reqs=[(0,'any',[0])])
+    cfg = notetype_cfg(stock=STOCK.ORIGINAL_STOCK_KIND_BASIC, reqs=_require_first_field)
     return add_notetype(con, 'Basic', [('Front',field_cfg()),('Back',field_cfg())], [('Card 1',tmpl)], cfg)
 
 def add_cloze(con):
     tmpl = template_cfg('{{cloze:Text}}', '{{cloze:Text}}<br>\n{{Back Extra}}')
     flds = [('Text',field_cfg(tag=0, prevent_deletion=True)),('Back Extra',field_cfg(tag=1))]
-    cfg = notetype_cfg(kind=1, css=CLOZE_CSS, stock=STOCK.Value('ORIGINAL_STOCK_KIND_CLOZE'), reqs=[(0,'any',[0])])
+    cfg = notetype_cfg(kind=1, css=CLOZE_CSS, stock=STOCK.ORIGINAL_STOCK_KIND_CLOZE, reqs=_require_first_field)
     return add_notetype(con, 'Cloze', flds, [('Cloze',tmpl)], cfg)
 
 # %% #8db3fd52

@@ -81,14 +81,13 @@ class NT:
     "A notetype's structure: fields, templates, and card generation rules"
     def __init__(self, con, ntid, name):
         self.id,self.name = ntid,name
-        cfg = notetypes_pb2.Notetype.Config()
-        cfg.ParseFromString(con.execute('select config from notetypes where id=?',(ntid,)).fetchone()[0])
+        cfg = notetypes_pb2.Notetype.Config.FromString(con.execute('select config from notetypes where id=?',(ntid,)).fetchone()[0])
         self.cloze = cfg.kind==1
         self.sortf = cfg.sort_field_idx
         self.flds = [r[0] for r in con.execute('select name from fields where ntid=? order by ord',(ntid,))]
         self.tmpls = []   # (ord, front-template) per card template, for render-based generation
         for o,b in con.execute('select ord, config from templates where ntid=? order by ord',(ntid,)):
-            tc = notetypes_pb2.Notetype.Template.Config(); tc.ParseFromString(b); self.tmpls.append((o, tc.q_format))
+            self.tmpls.append((o, notetypes_pb2.Notetype.Template.Config.FromString(b).q_format))
     def __repr__(self): return f"NT({self.name!r}, flds={self.flds}, {'cloze' if self.cloze else f'{len(self.tmpls)} templates'})"
 
 @patch
